@@ -1,0 +1,768 @@
+name: Build Nushki OS Slim ISO
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+jobs:
+  iso:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/share/swift /opt/microsoft /usr/local/.ghcup /usr/local/share/powershell
+          docker image prune -af || true
+          df -h /
+
+      - uses: actions/checkout@v4
+
+      - name: Write build script
+        run: |
+          cat > build.sh <<'EOF'
+          #!/bin/bash
+          set -e
+          apt-get update
+          apt-get install -y live-build
+          mkdir -p /build && cd /build
+
+          lb config \
+            --distribution trixie \
+            --architectures amd64 \
+            --binary-images iso-hybrid \
+            --archive-areas "main contrib non-free non-free-firmware" \
+            --image-name nushki-slim \
+            --iso-volume "Nushki OS" \
+            --bootappend-live "boot=live components hostname=nushki username=nushki quiet splash loglevel=3" \
+            --chroot-squashfs-compression-type xz --apt-recommends false \
+            --iso-application "Nushki OS" \
+            --iso-publisher "Nushki Soft and Games" \
+            --iso-preparer "Toheed Mengal" \
+            --security true --updates true \
+            --mirror-binary "http://deb.debian.org/debian/" \
+            --mirror-binary-security "http://security.debian.org/debian-security"
+
+          mkdir -p config/package-lists config/hooks/normal \
+            config/includes.chroot/opt/nushki \
+            config/includes.chroot/usr/local/bin \
+            config/includes.chroot/usr/share/applications
+
+          echo "task-xfce-desktop lightdm xfce4-terminal xfce4-taskmanager xfce4-screenshooter \
+          xfce4-power-manager xfce4-notifyd thunar-volman network-manager network-manager-gnome \
+          firmware-iwlwifi firmware-realtek firmware-atheros firmware-misc-nonfree \
+          pulseaudio pavucontrol firefox-esr mousepad ristretto atril xarchiver mpv gparted \
+          htop curl sudo git nano python3 geany picom fonts-inter fonts-noto-core \
+          calamares calamares-settings-debian arc-theme papirus-icon-theme adwaita-icon-theme \
+          xfce4-whiskermenu-plugin xfce4-pulseaudio-plugin ntfs-3g exfatprogs dosfstools udisks2 \
+          gvfs-backends gvfs-fuse zram-tools \
+          grub-pc-bin grub-efi-amd64-bin grub-efi-amd64-signed shim-signed efibootmgr os-prober \
+          parted gdisk e2fsprogs xfsprogs btrfs-progs cryptsetup lvm2 rsync squashfs-tools mtools \
+          zenity libpam-systemd libpam-modules libpam-runtime sudo unattended-upgrades apt-listchanges plymouth plymouth-themes" \
+          | tr -s ' ' '\n' > config/package-lists/nushki.list.chroot
+
+
+          cat > config/includes.chroot/opt/nushki/about.txt <<'ABOUT'
+          Nushki OS 1.0
+          Company: Nushki Soft and Games
+          Developer: Toheed Mengal
+          ABOUT
+
+          cat > config/includes.chroot/usr/share/applications/nushki-about.desktop <<'APP'
+          [Desktop Entry]
+          Type=Application
+          Name=About Nushki OS
+          Exec=mousepad /opt/nushki/about.txt
+          Icon=help-about
+          Categories=System;
+          APP
+
+          cat > config/hooks/normal/9000-nushki.hook.chroot <<'HOOK'
+          #!/bin/sh
+          set -e
+          sed -i 's/^PRETTY_NAME=.*/PRETTY_NAME="Nushki OS 1.0"/; s/^NAME=.*/NAME="Nushki OS"/' /usr/lib/os-release
+          cp /opt/nushki/about.txt /etc/motd
+          printf 'Nushki OS 1.0 \\n \\l\n' > /etc/issue
+          echo 'Nushki OS 1.0' > /etc/issue.net
+          sed -i 's/^HOME_URL=.*/HOME_URL="https:\/\/github.com\/toheedmengal9663-dot\/nushki-os"/' /usr/lib/os-release || true
+          plymouth-set-default-theme nushki || true
+          mkdir -p /usr/share/images/desktop-base
+          ln -sf /usr/share/backgrounds/nushki.png /usr/share/images/desktop-base/default
+          ln -sf /usr/share/backgrounds/nushki.png /usr/share/images/desktop-base/desktop-background
+          sed -i 's/Debian GNU\/Linux/Nushki OS/g; s/Debian/Nushki OS/g' /etc/calamares/branding/*/branding.desc 2>/dev/null || true
+          update-initramfs -u -k all
+          HOOK
+          chmod +x config/hooks/normal/9000-nushki.hook.chroot
+
+
+          # ---------- Nushki branding, updates, boot splash ----------
+          apt-get install -y imagemagick fonts-dejavu-core
+          B=/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf
+          R=/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf
+          T=config/includes.chroot/usr/share/plymouth/themes/nushki
+          mkdir -p $T config/includes.chroot/usr/share/backgrounds \
+            config/includes.chroot/etc/lightdm config/includes.chroot/etc/apt/apt.conf.d \
+            config/includes.chroot/etc/default/grub.d \
+            config/includes.binary/isolinux config/includes.binary/boot/grub \
+            config/hooks/normal
+
+          convert -background none -fill white -font $B -pointsize 140 label:"Nushki" \
+            \( -background none -fill "#9fb3d9" -font $R -pointsize 34 label:"by Nushki Soft and Games  -  Developer: Toheed Mengal" \) \
+            -gravity center -append $T/logo.png
+          convert -size 1920x1080 gradient:"#0b1020-#1b2a5a" $T/logo.png -gravity center -composite \
+            config/includes.chroot/usr/share/backgrounds/nushki.png
+          convert -size 640x480 gradient:"#0b1020-#1b2a5a" \( $T/logo.png -resize 560x \) \
+            -gravity center -composite config/includes.binary/isolinux/splash.png
+          cp config/includes.binary/isolinux/splash.png config/includes.binary/boot/grub/splash.png
+          [ -f /wallpaper.png ] && cp /wallpaper.png config/includes.chroot/usr/share/backgrounds/nushki.png
+          convert config/includes.chroot/usr/share/backgrounds/nushki.png -fill "rgba(0,0,0,0.55)" -draw "rectangle 0,1030 1920,1080" -font $B -pointsize 26 -fill white -gravity south -annotate +0+12 "Nushki OS  -  Nushki Soft and Games  -  Developer: Toheed Mengal" config/includes.chroot/usr/share/backgrounds/nushki.png
+
+          mkdir -p config/includes.chroot/usr/share/pixmaps
+          convert -size 64x64 xc:none -fill "#3b82f6" -draw "roundrectangle 4,4 60,60 16,16" -font $B -pointsize 38 -fill white -gravity center -annotate +0+1 "N" config/includes.chroot/usr/share/pixmaps/nushki-start.png
+          cat > $T/nushki.plymouth <<'PLY'
+          [Plymouth Theme]
+          Name=Nushki
+          Description=Nushki OS boot and shutdown screen
+          ModuleName=script
+
+          [script]
+          ImageDir=/usr/share/plymouth/themes/nushki
+          ScriptFile=/usr/share/plymouth/themes/nushki/nushki.script
+          PLY
+
+          cat > $T/nushki.script <<'SCR'
+          Window.SetBackgroundTopColor(0.04, 0.06, 0.12);
+          Window.SetBackgroundBottomColor(0.11, 0.17, 0.35);
+          logo.image = Image("logo.png");
+          logo.sprite = Sprite(logo.image);
+          logo.sprite.SetX(Window.GetX() + Window.GetWidth() / 2 - logo.image.GetWidth() / 2);
+          logo.sprite.SetY(Window.GetY() + Window.GetHeight() / 2 - logo.image.GetHeight() / 2);
+          SCR
+          if [ -f /wallpaper.png ]; then
+            convert /wallpaper.png -resize "1920x1080!" $T/boot.png
+            convert /wallpaper.png -crop 430x430+740+250 +repage -resize 128x128 config/includes.chroot/usr/share/pixmaps/nushki-start.png
+            convert -size 400x6 xc:"#ffffff40" $T/track.png
+            convert -size 400x6 xc:white $T/bar.png
+            cat > $T/nushki.script <<'SCR2'
+          sw = Window.GetWidth();
+          sh = Window.GetHeight();
+          bg = Image("boot.png");
+          s1 = sw / bg.GetWidth();
+          s2 = sh / bg.GetHeight();
+          s = s1;
+          if (s2 > s1) s = s2;
+          sc = bg.Scale(bg.GetWidth() * s, bg.GetHeight() * s);
+          bgs = Sprite(sc);
+          bgs.SetX((sw - sc.GetWidth()) / 2);
+          bgs.SetY((sh - sc.GetHeight()) / 2);
+          bgs.SetZ(-10);
+          barw = sw * 0.25;
+          barx = (sw - barw) / 2;
+          bary = sh * 0.93;
+          trk = Sprite(Image("track.png").Scale(barw, 4));
+          trk.SetX(barx);
+          trk.SetY(bary);
+          bar = Image("bar.png");
+          bs = Sprite(bar.Scale(1, 4));
+          bs.SetX(barx);
+          bs.SetY(bary);
+          fun progress_cb(time, progress) {
+            w = barw * progress;
+            if (w < 1) w = 1;
+            bs.SetImage(bar.Scale(w, 4));
+          }
+          Plymouth.SetBootProgressFunction(progress_cb);
+          SCR2
+          fi
+
+          cat > config/includes.chroot/etc/lightdm/lightdm-gtk-greeter.conf <<'GRT'
+          [greeter]
+          background=/usr/share/backgrounds/nushki.png
+          theme-name=Arc
+          icon-theme-name=Papirus
+          font-name=Noto Sans 11
+          xft-antialias=true
+          xft-hintstyle=hintslight
+          xft-rgba=rgb
+          indicators=~host;~spacer;~clock;~spacer;~session;~a11y;~power
+          clock-format=%A, %d %B   %I:%M %p
+          position=50%,center
+          default-user-image=#avatar-default
+          GRT
+
+          cat > config/includes.chroot/etc/default/grub.d/nushki.cfg <<'GRB'
+          GRUB_DISTRIBUTOR="Nushki OS"
+          GRUB_CMDLINE_LINUX_DEFAULT="quiet splash"
+          GRB
+
+          cat > config/includes.chroot/etc/apt/apt.conf.d/20auto-upgrades <<'APT'
+          APT::Periodic::Update-Package-Lists "1";
+          APT::Periodic::Unattended-Upgrade "1";
+          APT::Periodic::AutocleanInterval "7";
+          APT
+          cat > config/includes.chroot/etc/apt/apt.conf.d/52nushki-updates <<'APT'
+          Unattended-Upgrade::Origins-Pattern {
+            "origin=Debian,codename=${distro_codename}-security";
+            "origin=Debian,codename=${distro_codename}-updates";
+            "origin=Debian,codename=${distro_codename}-backports";
+          };
+          Unattended-Upgrade::Automatic-Reboot "false";
+          APT
+
+          cat > config/hooks/normal/9100-boot-menu.hook.binary <<'BIN'
+          #!/bin/sh
+          for f in binary/isolinux/*.cfg binary/boot/grub/*.cfg; do
+            [ -f "$f" ] && sed -i 's/Debian GNU\/Linux/Nushki OS by Toheed Mengal/g; s/Debian Live/Nushki OS Live/g' "$f"
+          done
+          exit 0
+          BIN
+          chmod +x config/hooks/normal/9100-boot-menu.hook.binary
+
+
+          # ---------- Windows-like theme, drives, tools, speed ----------
+          X=config/includes.chroot/etc/xdg/xfce4/xfconf/xfce-perchannel-xml
+          mkdir -p $X config/includes.chroot/etc/xdg/xfce4/panel \
+            config/includes.chroot/etc/skel/.config/gtk-3.0 \
+            config/includes.chroot/etc/systemd/system \
+            config/includes.chroot/etc/systemd/system.conf.d \
+            config/includes.chroot/etc/sysctl.d
+
+          cat > $X/xsettings.xml <<'XML'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <channel name="xsettings" version="1.0">
+            <property name="Net" type="empty">
+              <property name="ThemeName" type="string" value="Arc"/>
+              <property name="IconThemeName" type="string" value="Papirus"/>
+              <property name="EnableEventSounds" type="bool" value="false"/>
+            </property>
+            <property name="Gtk" type="empty">
+              <property name="FontName" type="string" value="Inter 10"/>
+              <property name="CursorThemeName" type="string" value="Adwaita"/>
+            </property>
+            <property name="Xft" type="empty">
+              <property name="Antialias" type="int" value="1"/>
+              <property name="HintStyle" type="string" value="hintslight"/>
+              <property name="RGBA" type="string" value="rgb"/>
+            </property>
+          </channel>
+          XML
+
+          cat > $X/xfwm4.xml <<'XML'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <channel name="xfwm4" version="1.0">
+            <property name="general" type="empty">
+              <property name="theme" type="string" value="Arc"/>
+              <property name="button_layout" type="string" value="O|HMC"/>
+              <property name="title_alignment" type="string" value="left"/>
+              <property name="use_compositing" type="bool" value="false"/>
+              <property name="show_dock_shadow" type="bool" value="true"/>
+              <property name="show_frame_shadow" type="bool" value="true"/>
+              <property name="show_popup_shadow" type="bool" value="true"/>
+              <property name="shadow_opacity" type="int" value="55"/>
+              <property name="vblank_mode" type="string" value="auto"/>
+              <property name="snap_to_border" type="bool" value="true"/>
+              <property name="snap_to_windows" type="bool" value="true"/>
+              <property name="double_click_action" type="string" value="maximize"/>
+            </property>
+          </channel>
+          XML
+
+          cat > $X/xfce4-panel.xml <<'XML'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <channel name="xfce4-panel" version="1.0">
+            <property name="configver" type="int" value="2"/>
+            <property name="panels" type="array">
+              <value type="int" value="1"/>
+              <property name="dark-mode" type="bool" value="false"/>
+              <property name="panel-1" type="empty">
+                <property name="position" type="string" value="p=10;x=0;y=0"/>
+                <property name="length" type="uint" value="100"/>
+                <property name="position-locked" type="bool" value="true"/>
+                <property name="icon-size" type="uint" value="24"/>
+                <property name="size" type="uint" value="46"/>
+                <property name="background-style" type="uint" value="1"/>
+                <property name="background-rgba" type="array">
+                  <value type="double" value="0.96"/>
+                  <value type="double" value="0.97"/>
+                  <value type="double" value="0.99"/>
+                  <value type="double" value="0.84"/>
+                </property>
+                <property name="plugin-ids" type="array">
+                  <value type="int" value="1"/>
+                  <value type="int" value="2"/>
+                  <value type="int" value="3"/>
+                  <value type="int" value="4"/>
+                  <value type="int" value="5"/>
+                  <value type="int" value="6"/>
+                  <value type="int" value="7"/>
+                </property>
+              </property>
+            </property>
+            <property name="plugins" type="empty">
+              <property name="plugin-1" type="string" value="whiskermenu"/>
+              <property name="plugin-2" type="string" value="tasklist">
+                <property name="grouping" type="uint" value="0"/>
+                <property name="flat-buttons" type="bool" value="true"/>
+              </property>
+              <property name="plugin-3" type="string" value="separator">
+                <property name="expand" type="bool" value="true"/>
+                <property name="style" type="uint" value="0"/>
+              </property>
+              <property name="plugin-4" type="string" value="systray"/>
+              <property name="plugin-5" type="string" value="pulseaudio"/>
+              <property name="plugin-6" type="string" value="clock">
+                <property name="digital-layout" type="uint" value="3"/>
+                <property name="digital-time-format" type="string" value="%I:%M %p"/>
+                <property name="digital-date-format" type="string" value="%d/%m/%Y"/>
+              </property>
+              <property name="plugin-7" type="string" value="showdesktop"/>
+            </property>
+          </channel>
+          XML
+
+          cat > config/includes.chroot/etc/xdg/xfce4/panel/whiskermenu-1.rc <<'RC'
+          button-title=Nushki
+          show-button-title=true
+          button-icon=/usr/share/pixmaps/nushki-start.png
+          menu-width=520
+          menu-height=560
+          RC
+
+          cat > config/includes.chroot/etc/skel/.config/gtk-3.0/bookmarks <<'BM'
+          file:///Drives This PC (C: D: E: ...)
+          BM
+
+          # Windows-style drive letters: C = system, D E F ... = other disks
+          cat > config/includes.chroot/usr/local/bin/nushki-drives <<'DRV'
+          #!/bin/bash
+          MAP=/var/lib/nushki/drives.map
+          mkdir -p /Drives /var/lib/nushki
+          touch "$MAP"
+          ln -sfn / /Drives/C
+          lsblk -P -o KNAME,FSTYPE,UUID,MOUNTPOINT,TYPE | while read -r line; do
+            eval "$line"
+            [ -n "$FSTYPE" ] && [ -n "$UUID" ] && [ -z "$MOUNTPOINT" ] || continue
+            case "$TYPE" in part|disk) ;; *) continue ;; esac
+            case "$FSTYPE" in swap|crypto_LUKS|LVM2_member|iso9660|squashfs|linux_raid_member) continue ;; esac
+            L=$(grep "^$UUID=" "$MAP" | cut -d= -f2)
+            if [ -z "$L" ]; then
+              for c in D E F G H I J K L M N O P Q R S T U V W X Y Z; do
+                grep -q "=$c$" "$MAP" || { L=$c; break; }
+              done
+              [ -n "$L" ] && echo "$UUID=$L" >> "$MAP"
+            fi
+            [ -n "$L" ] || continue
+            mkdir -p "/Drives/$L"
+            case "$FSTYPE" in
+              ntfs) mount -t ntfs3 -o uid=1000,gid=1000,windows_names "/dev/$KNAME" "/Drives/$L" || mount -t ntfs-3g -o uid=1000,gid=1000 "/dev/$KNAME" "/Drives/$L" ;;
+              vfat|exfat) mount -o uid=1000,gid=1000 "/dev/$KNAME" "/Drives/$L" ;;
+              *) mount "/dev/$KNAME" "/Drives/$L" ;;
+            esac
+          done
+          exit 0
+          DRV
+          chmod 755 config/includes.chroot/usr/local/bin/nushki-drives
+
+          cat > config/includes.chroot/etc/systemd/system/nushki-drives.service <<'UNIT'
+          [Unit]
+          Description=Nushki drive letters (C: D: E: ...)
+          After=local-fs.target udisks2.service
+
+          [Service]
+          Type=oneshot
+          ExecStart=/usr/local/bin/nushki-drives
+          UNIT
+
+          cat > config/includes.chroot/etc/systemd/system/nushki-drives.timer <<'UNIT'
+          [Unit]
+          Description=Nushki drive letters refresh
+
+          [Timer]
+          OnBootSec=3
+          OnUnitActiveSec=30
+
+          [Install]
+          WantedBy=timers.target
+          UNIT
+
+          # Speed tuning
+          cat > config/includes.chroot/etc/systemd/system.conf.d/nushki.conf <<'CONF'
+          [Manager]
+          DefaultTimeoutStartSec=15s
+          DefaultTimeoutStopSec=8s
+          CONF
+          cat > config/includes.chroot/etc/sysctl.d/99-nushki.conf <<'CONF'
+          vm.swappiness=10
+          vm.vfs_cache_pressure=50
+          vm.dirty_background_ratio=5
+          vm.dirty_ratio=15
+          kernel.nmi_watchdog=0
+          CONF
+          mkdir -p config/includes.chroot/etc/default
+          cat > config/includes.chroot/etc/default/zramswap <<'CONF'
+          ALGO=zstd
+          PERCENT=50
+          CONF
+
+          # Names everywhere
+          cat > config/includes.chroot/opt/nushki/about.txt <<'ABOUT'
+          Nushki OS 1.0
+          Company: Nushki Soft and Games
+          Developer: Toheed Mengal
+          Security tools are for systems you own or have written permission to test.
+          ABOUT
+
+          # Optional packages: one failing name will not stop the build
+          cat > config/includes.chroot/opt/nushki/optional-packages.txt <<'PKG'
+          python3-pip
+          python3-venv
+          gdebi
+          flatpak
+          onboard
+          usbutils
+          thunar-archive-plugin
+          webp-pixbuf-loader
+          gstreamer1.0-libav
+          gstreamer1.0-plugins-good
+          earlyoom
+          irqbalance
+          preload
+          intel-microcode
+          amd64-microcode
+          xserver-xorg-input-libinput
+          fonts-noto-color-emoji
+          vim-tiny
+          ufw
+          gufw
+          blueman
+          timeshift
+          bleachbit
+          fastfetch
+          hardinfo
+          galculator
+          xfce4-clipman-plugin
+          bash-completion
+          network-manager-openvpn-gnome
+          PKG
+
+          cat > config/hooks/normal/9200-nushki-apps.hook.chroot <<'HOOK'
+          #!/bin/bash
+          export DEBIAN_FRONTEND=noninteractive
+          echo "wireshark-common wireshark-common/install-setuid boolean true" | debconf-set-selections
+          apt-get update
+          for p in $(cat /opt/nushki/optional-packages.txt); do
+            apt-get install -y "$p" || echo "SKIPPED $p"
+          done
+          sed -i 's/^PRETTY_NAME=.*/PRETTY_NAME="Nushki OS 1.0 by Toheed Mengal"/' /usr/lib/os-release
+          echo 'VENDOR_NAME="Nushki Soft and Games"' >> /usr/lib/os-release
+          printf 'Nushki OS 1.0 - Nushki Soft and Games - Developer: Toheed Mengal \\n \\l\n' > /etc/issue
+          # ---- Installer (Calamares) offline + GRUB fixes ----
+          mkdir -p /etc/calamares/modules
+          cat > /etc/calamares/modules/packages.conf <<'CAL'
+          ---
+          backend: apt
+          update_db: false
+          update_system: false
+          skip_if_no_internet: false
+          operations:
+            - try_remove:
+                - calamares
+                - calamares-settings-debian
+                - live-boot
+                - live-boot-initramfs-tools
+                - live-config
+                - live-config-systemd
+                - live-tools
+          CAL
+          cat > /etc/calamares/modules/removeuser.conf <<'CAL'
+          ---
+          username: nushki
+          CAL
+          cat > /etc/calamares/modules/bootloader.conf <<'CAL'
+          ---
+          efiBootLoader: "grub"
+          kernel: "/vmlinuz"
+          img: "/initrd.img"
+          fallback: "/initrd.img"
+          timeout: "10"
+          bootloaderVar: "/var/lib/calamares/"
+          grubInstall: "grub-install"
+          grubMkconfig: "grub-mkconfig"
+          grubCfg: "/boot/grub/grub.cfg"
+          grubProbe: "grub-probe"
+          efiBootMgr: "efibootmgr"
+          efiBootloaderId: "nushki"
+          installEFIFallback: true
+          CAL
+          for f in /usr/share/applications/*calamares*.desktop /usr/share/applications/install-debian.desktop; do
+            [ -f "$f" ] && sed -i 's/Debian GNU\/Linux/Nushki OS/g; s/Debian/Nushki OS/g' "$f"
+          done
+          cat > /usr/share/applications/nushki-install.desktop <<'APP'
+          [Desktop Entry]
+          Type=Application
+          Name=Install Nushki OS
+          TryExec=calamares
+          Exec=sudo -E calamares
+          Icon=calamares
+          Categories=System;
+          APP
+          cat > /usr/share/applications/nushki-installer-log.desktop <<'APP'
+          [Desktop Entry]
+          Type=Application
+          Name=Installer Log
+          TryExec=calamares
+          Exec=xfce4-terminal -e "bash -c 'sudo tail -n 80 /root/.cache/calamares/session.log; exec bash'"
+          Icon=utilities-terminal
+          Categories=System;
+          APP
+          echo '[ -n "$PS1" ] && echo "Nushki OS - Nushki Soft and Games - Developer: Toheed Mengal"' >> /etc/bash.bashrc
+          systemctl enable earlyoom irqbalance preload || true
+          cat > /usr/share/applications/nushki-update.desktop <<'APP'
+          [Desktop Entry]
+          Type=Application
+          Name=Update Nushki (security updates)
+          Exec=xfce4-terminal -e "bash -c 'sudo apt update && sudo apt full-upgrade -y; echo; echo Done. Press Enter.; read'"
+          Icon=system-software-update
+          Categories=System;
+          APP
+          cat > /usr/share/applications/nushki-keyboard.desktop <<'APP'
+          [Desktop Entry]
+          Type=Application
+          Name=On-screen Keyboard (touch)
+          TryExec=onboard
+          Exec=onboard
+          Icon=input-keyboard
+          Categories=Utility;Accessibility;
+          APP
+          flatpak remote-add --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo || true
+          cat > /etc/systemd/system/nushki-live-autologin.service <<'UNIT'
+          [Unit]
+          Description=Nushki live session autologin
+          ConditionKernelCommandLine=boot=live
+          After=live-config.service
+          Before=display-manager.service lightdm.service
+
+          [Service]
+          Type=oneshot
+          ExecStart=/bin/sh -c 'mkdir -p /etc/lightdm/lightdm.conf.d; echo "[Seat:*]" > /etc/lightdm/lightdm.conf.d/50-nushki-live.conf; echo "autologin-user=nushki" >> /etc/lightdm/lightdm.conf.d/50-nushki-live.conf; echo "autologin-user-timeout=0" >> /etc/lightdm/lightdm.conf.d/50-nushki-live.conf'
+
+          [Install]
+          WantedBy=multi-user.target
+          UNIT
+          systemctl enable nushki-live-autologin.service || true
+          # make sure the live user exists with a known password (live)
+          id nushki >/dev/null 2>&1 || useradd -m -s /bin/bash -G sudo,audio,video,plugdev,netdev,cdrom,dip nushki
+          echo 'nushki:nushki' | chpasswd
+          sed -i 's/^ENABLED=no/ENABLED=yes/' /etc/ufw/ufw.conf 2>/dev/null || true
+          systemctl enable ufw || true
+          cat >> /etc/bash.bashrc <<'RC'
+          alias ll='ls -alF'
+          alias update='sudo apt update && sudo apt full-upgrade'
+          alias ..='cd ..'
+          RC
+          systemctl enable nushki-drives.timer || true
+          systemctl enable zramswap.service || true
+          systemctl disable NetworkManager-wait-online.service ModemManager.service e2scrub_reap.service || true
+          {
+            echo "Nushki OS - installed tools report"
+            for t in python3 geany firefox-esr mpv picom; do
+              if command -v $t >/dev/null 2>&1; then echo "OK       $t"; else echo "MISSING  $t"; fi
+            done
+          } > /opt/nushki/tools-report.txt
+          cat /opt/nushki/tools-report.txt
+          for t in python3 geany firefox-esr picom; do
+            command -v $t >/dev/null 2>&1 || { echo "REQUIRED TOOL MISSING: $t"; exit 1; }
+          done
+          dpkg --add-architecture i386
+          apt-get update
+          apt-get install -y wine wine64 wine32:i386 || echo "SKIPPED wine"
+          cat > /usr/share/applications/nushki-wine-config.desktop <<'APP'
+          [Desktop Entry]
+          Type=Application
+          Name=Wine Configuration (Windows apps)
+          TryExec=winecfg
+          Exec=winecfg
+          Icon=wine
+          Categories=System;
+          APP
+          apt-get clean
+          HOOK
+          chmod +x config/hooks/normal/9200-nushki-apps.hook.chroot
+
+
+          # Menu entries for command-line tools (hidden automatically if a tool is missing)
+          mk() {
+            cat > config/includes.chroot/usr/share/applications/nushki-$1.desktop <<DESK
+          [Desktop Entry]
+          Type=Application
+          Name=$3
+          Comment=Nushki OS tool
+          TryExec=$2
+          Exec=bash -c "$5; exec bash"
+          Terminal=true
+          Icon=utilities-terminal
+          Categories=$4
+          DESK
+          }
+          mk python3 python3 "Python 3" "Development;" "python3"
+          mk lua lua5.4 "Lua" "Development;" "lua5.4"
+          mk nasm nasm "NASM Assembler" "Development;" "nasm -h | less"
+          mk yasm yasm "YASM Assembler" "Development;" "yasm --help | less"
+          mk gcc gcc "C Compiler (gcc)" "Development;" "gcc --version; echo; echo Compile: gcc file.c -o file"
+          mk gpp g++ "C++ Compiler (g++)" "Development;" "g++ --version; echo; echo Compile: g++ file.cpp -o file"
+          mk go go "Go" "Development;" "go version; echo; echo Run: go run file.go"
+          mk node node "Node.js" "Development;" "node"
+          mk ruby irb "Ruby (irb)" "Development;" "irb"
+          mk php php "PHP" "Development;" "php -a"
+          mk jshell jshell "Java (jshell)" "Development;" "jshell"
+          mk ocaml ocaml "OCaml" "Development;" "ocaml"
+          mk sbcl sbcl "Lisp (SBCL)" "Development;" "sbcl"
+          mk swipl swipl "Prolog" "Development;" "swipl"
+          mk guile guile "Scheme (Guile)" "Development;" "guile"
+
+          cat > config/includes.chroot/usr/share/applications/nushki-tools-report.desktop <<'APP'
+          [Desktop Entry]
+          Type=Application
+          Name=Installed Tools List
+          Exec=mousepad /opt/nushki/tools-report.txt
+          Icon=text-x-generic
+          Categories=System;
+          APP
+
+
+          # smooth compositor: rounded corners, soft shadows, fade animations
+          mkdir -p config/includes.chroot/etc/xdg/autostart
+          cat > config/includes.chroot/etc/xdg/picom.conf <<'PIC'
+          backend = "xrender";
+          vsync = true;
+          corner-radius = 10;
+          rounded-corners-exclude = [ "window_type = 'dock'", "window_type = 'desktop'" ];
+          shadow = true;
+          shadow-radius = 14;
+          shadow-opacity = 0.35;
+          shadow-offset-x = -10;
+          shadow-offset-y = -8;
+          shadow-exclude = [ "window_type = 'dock'", "window_type = 'desktop'", "_GTK_FRAME_EXTENTS@:c" ];
+          fading = true;
+          fade-in-step = 0.05;
+          fade-out-step = 0.05;
+          detect-client-opacity = true;
+          PIC
+          cat > config/includes.chroot/etc/xdg/autostart/picom.desktop <<'APP'
+          [Desktop Entry]
+          Type=Application
+          Name=Compositor
+          Exec=picom --config /etc/xdg/picom.conf
+          NoDisplay=true
+          APP
+
+
+          # ---------- Nushki Hub, Welcome, theme switch ----------
+          mkdir -p config/includes.chroot/usr/local/bin config/includes.chroot/etc/xdg/autostart
+          cat > config/includes.chroot/usr/local/bin/nushki-hub <<'HUB'
+          #!/bin/bash
+          # Nushki Hub - install extra apps on demand (needs internet)
+          choice=$(zenity --list --checklist --width=620 --height=560 --title="Nushki Hub" \
+            --text="Tick what you want to install. Needs internet." --separator="|" \
+            --column="" --column="Bundle" --column="Includes" \
+            FALSE "Office" "LibreOffice Writer, Calc, Impress" \
+            FALSE "Developer tools" "gcc, make, git, pip, Node.js, Java" \
+            FALSE "Media" "VLC, Audacity, FFmpeg" \
+            FALSE "Graphics" "GIMP, Inkscape, Krita" \
+            FALSE "Video editing" "Kdenlive, OBS Studio" \
+            FALSE "3D and CAD" "Blender, FreeCAD, OpenSCAD" \
+            FALSE "Games" "SuperTux, SuperTuxKart, Extreme Tux Racer" \
+            FALSE "Security tools" "Nmap, Wireshark, John, Hydra, Aircrack-ng" \
+            FALSE "Browsers" "Chromium" \
+            FALSE "Network tools" "FileZilla, Transmission" \
+            FALSE "Printing" "CUPS, printer setup" \
+            FALSE "Windows apps" "Wine (32 and 64 bit)") || exit 0
+          [ -z "$choice" ] && exit 0
+          pk=""; extra=""
+          IFS='|' read -ra items <<< "$choice"
+          for i in "${items[@]}"; do case "$i" in
+            "Office") pk="$pk libreoffice-writer libreoffice-calc libreoffice-impress";;
+            "Developer tools") pk="$pk build-essential git python3-pip nodejs npm default-jdk";;
+            "Media") pk="$pk vlc audacity ffmpeg";;
+            "Graphics") pk="$pk gimp inkscape krita";;
+            "Video editing") pk="$pk kdenlive obs-studio";;
+            "3D and CAD") pk="$pk blender freecad openscad";;
+            "Games") pk="$pk supertux supertuxkart extremetuxracer";;
+            "Security tools") pk="$pk nmap wireshark john hydra aircrack-ng";;
+            "Browsers") pk="$pk chromium";;
+            "Network tools") pk="$pk filezilla transmission-gtk";;
+            "Printing") pk="$pk cups system-config-printer";;
+            "Windows apps") extra="sudo dpkg --add-architecture i386;"; pk="$pk wine wine64 wine32:i386";;
+          esac; done
+          xfce4-terminal --title="Nushki Hub" -e "bash -c '$extra sudo apt-get update; sudo apt-get install -y $pk; echo; echo Finished. Press Enter to close.; read'"
+          HUB
+          cat > config/includes.chroot/usr/local/bin/nushki-welcome <<'WEL'
+          #!/bin/bash
+          grep -q "boot=live" /proc/cmdline || exit 0
+          a=$(zenity --list --title="Welcome to Nushki OS" --width=480 --height=340 \
+            --text="Nushki OS - Nushki Soft and Games - Developer: Toheed Mengal" \
+            --column="What do you want to do?" \
+            "Install Nushki OS to disk" "Open Nushki Hub (install more apps)" "Try Nushki OS (live)") || exit 0
+          case "$a" in
+            "Install Nushki OS to disk") sudo -E calamares ;;
+            "Open Nushki Hub"*) nushki-hub ;;
+          esac
+          WEL
+          cat > config/includes.chroot/usr/local/bin/nushki-theme <<'THM'
+          #!/bin/bash
+          case "$1" in dark) T=Arc-Dark; I=Papirus-Dark;; *) T=Arc; I=Papirus;; esac
+          xfconf-query -c xsettings -p /Net/ThemeName --create -t string -s "$T"
+          xfconf-query -c xsettings -p /Net/IconThemeName --create -t string -s "$I"
+          xfconf-query -c xfwm4 -p /general/theme --create -t string -s "$T"
+          THM
+          chmod 755 config/includes.chroot/usr/local/bin/nushki-hub config/includes.chroot/usr/local/bin/nushki-welcome config/includes.chroot/usr/local/bin/nushki-theme
+          cat > config/includes.chroot/etc/xdg/autostart/nushki-welcome.desktop <<'APP'
+          [Desktop Entry]
+          Type=Application
+          Name=Nushki Welcome
+          Exec=nushki-welcome
+          NoDisplay=true
+          APP
+          cat > config/includes.chroot/usr/share/applications/nushki-hub.desktop <<'APP'
+          [Desktop Entry]
+          Type=Application
+          Name=Nushki Hub (install more apps)
+          TryExec=zenity
+          Exec=nushki-hub
+          Icon=system-software-install
+          Categories=System;
+          APP
+          cat > config/includes.chroot/usr/share/applications/nushki-dark.desktop <<'APP'
+          [Desktop Entry]
+          Type=Application
+          Name=Dark mode
+          Exec=nushki-theme dark
+          Icon=weather-clear-night
+          Categories=Settings;
+          APP
+          cat > config/includes.chroot/usr/share/applications/nushki-light.desktop <<'APP'
+          [Desktop Entry]
+          Type=Application
+          Name=Light mode
+          Exec=nushki-theme light
+          Icon=weather-clear
+          Categories=Settings;
+          APP
+
+          lb build
+          cp *.iso /out/
+          EOF
+
+      - name: Build ISO
+        run: |
+          mkdir out
+          docker run --rm --privileged \
+            -v "$PWD/build.sh:/build.sh" -v "$PWD/out:/out" \
+            -v "$PWD/wallpaper.png:/wallpaper.png" \
+            debian:trixie bash /build.sh
+
+      - name: Upload ISO
+        uses: actions/upload-artifact@v4
+        with:
+          name: Nushki-OS-Slim-ISO
+          path: out/*.iso
+          compression-level: 0
